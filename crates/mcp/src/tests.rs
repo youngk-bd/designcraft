@@ -416,3 +416,106 @@ fn batch_steps_use_earlier_results() {
     );
     assert_eq!(v["completed"], 2);
 }
+
+// ---------- authentication ----------
+
+#[test]
+fn token_auth_rejects_without_token() {
+    // Set a token for this test only. Tests run in parallel so we use set_var
+    // and clean up; the constructor reads the env once at Server::new time.
+    std::env::set_var("DESIGNCRAFT_MCP_TOKEN", "secret-token");
+    let mut s = Server::new(Box::new(Headless::with_document()));
+    std::env::remove_var("DESIGNCRAFT_MCP_TOKEN");
+
+    // initialize is exempt from token checks.
+    let v = rpc(&mut s, 1, "initialize", json!({"protocolVersion": PROTOCOL_VERSION}));
+    assert!(v.get("result").is_some(), "initialize is exempt: {v}");
+
+    // Other requests without a token are rejected.
+    let v = rpc(&mut s, 2, "ping", json!({}));
+    assert_eq!(v["error"]["code"], -32001);
+    assert!(v["error"]["message"].as_str().unwrap().contains("token"));
+
+    // Wrong token is also rejected.
+    let v = rpc(&mut s, 3, "ping", json!({"token": "wrong"}));
+    assert_eq!(v["error"]["code"], -32001);
+
+    // Correct token succeeds.
+    let v = rpc(&mut s, 4, "ping", json!({"token": "secret-token"}));
+    assert!(v.get("result").is_some(), "correct token should succeed: {v}");
+
+    // tools/list with correct token succeeds.
+    let v = rpc(&mut s, 5, "tools/list", json!({"token": "secret-token"}));
+    assert!(v.get("result").is_some(), "tools/list with token: {v}");
+}
+
+#[test]
+fn no_token_env_allows_all() {
+    // Ensure the env var is not set (default for most test runs).
+    std::env::remove_var("DESIGNCRAFT_MCP_TOKEN");
+    let mut s = server();
+
+    // Without a configured token, every request is allowed.
+    let v = rpc(&mut s, 1, "initialize", json!({"protocolVersion": PROTOCOL_VERSION}));
+    assert!(v.get("result").is_some(), "initialize: {v}");
+
+    let v = rpc(&mut s, 2, "ping", json!({}));
+    assert!(v.get("result").is_some(), "ping without token: {v}");
+
+    let v = rpc(&mut s, 3, "tools/list", json!({"token": "anything"}));
+    assert!(v.get("result").is_some(), "tools/list with ignored token: {v}");
+}
+
+#[test]
+fn empty_token_env_is_ignored() {
+    std::env::set_var("DESIGNCRAFT_MCP_TOKEN", "");
+    let mut s = Server::new(Box::new(Headless::with_document()));
+    std::env::remove_var("DESIGNCRAFT_MCP_TOKEN");
+
+    // Empty string token should be treated as no token.
+    let v = rpc(&mut s, 1, "initialize", json!({"protocolVersion": PROTOCOL_VERSION}));
+    assert!(v.get("result").is_some(), "initialize: {v}");
+
+    let v = rpc(&mut s, 2, "ping", json!({}));
+    assert!(v.get("result").is_some(), "ping without token: {v}");
+}
+
+#[test]
+fn token_auth_notifications_still_work() {
+    std::env::set_var("DESIGNCRAFT_MCP_TOKEN", "secret-token");
+    let mut s = Server::new(Box::new(Headless::with_document()));
+    std::env::remove_var("DESIGNCRAFT_MCP_TOKEN");
+
+    // Notifications do not have an `id` and are processed by `handle` before
+    // the token check. The token block is only on requests (messages with an id).
+    // notifications/initialized has no id, so it bypasses the token check path.
+    assert!(!s.is_initialized());
+    let line = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+    assert_eq!(s.handle_line(&line), None);
+    assert!(s.is_initialized());
+
+    // But a request without token still fails.
+    let v = rpc(&mut s, 1, "ping", json!({}));
+    assert_eq!(v["error"]["code"], -32001);
+}
+
+#[test]
+fn token_auth_batch_messages() {
+    std::env::set_var("DESIGNCRAFT_MCP_TOKEN", "batch-token");
+    let mut s = Server::new(Box::new(Headless::with_document()));
+    std::env::remove_var("DESIGNCRAFT_MCP_TOKEN");
+
+    // Batch with one valid and one invalid request.
+    let line = json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {"token": "batch-token"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}},
+    ]).to_string();
+    let reply = s.handle_line(&line).expect("reply");
+    let v: Value = serde_json::from_str(&reply).expect("reply is JSON");
+    let arr = v.as_array().expect("batch reply is array");
+    assert_eq!(arr.len(), 2);
+    // First has correct token → success.
+    assert!(arr[0].get("result").is_some(), "first should succeed: {}", arr[0]);
+    // Second has no token → error.
+    assert_eq!(arr[1]["error"]["code"], -32001, "second should be unauthorized: {}", arr[1]);
+}

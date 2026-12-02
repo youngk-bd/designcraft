@@ -1,5 +1,6 @@
 //! JSON-RPC 2.0 framing and the MCP lifecycle / tools / resources methods.
 
+use std::env;
 use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 const RESOURCE_NOT_FOUND: i64 = -32002;
+const UNAUTHORIZED: i64 = -32001;
 
 const INSTRUCTIONS: &str = "DesignCraft is a page-layout app (an InDesign clone). Coordinates are points in spread \
 space (y down; on a single-page spread the page's top-left is (0,0); a default Letter page is 612×792). Every action \
@@ -33,6 +35,7 @@ pub const COMMANDS_URI: &str = "designcraft://commands";
 pub struct Server {
     backend: Box<dyn Backend>,
     initialized: bool,
+    token: Option<String>,
 }
 
 fn response(id: Value, result: Value) -> Value {
@@ -45,7 +48,11 @@ fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
 
 impl Server {
     pub fn new(backend: Box<dyn Backend>) -> Self {
-        Self { backend, initialized: false }
+        let token = env::var("DESIGNCRAFT_MCP_TOKEN").ok().filter(|t| !t.is_empty());
+        if token.is_some() {
+            log::info!("MCP server requires a token in every request (`params.token`).");
+        }
+        Self { backend, initialized: false, token }
     }
 
     pub fn backend(&mut self) -> &mut dyn Backend {
@@ -111,6 +118,15 @@ impl Server {
         };
         if !(id.is_string() || id.is_number()) {
             return Some(error(Value::Null, INVALID_REQUEST, "`id` must be a string or number"));
+        }
+        // Authenticate every request except `initialize` when a token is configured.
+        if let Some(ref token) = self.token {
+            if method != "initialize" {
+                let provided = params.get("token").and_then(Value::as_str).unwrap_or("");
+                if provided != token {
+                    return Some(error(id, UNAUTHORIZED, "missing or invalid token (`params.token`)"));
+                }
+            }
         }
         Some(match self.request(method, &params) {
             Ok(r) => response(id, r),
