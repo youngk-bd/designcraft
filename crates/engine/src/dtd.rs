@@ -3,6 +3,9 @@
 
 use std::collections::HashMap;
 
+/// Maximum nesting depth for XML documents; guards against stack overflow from deeply nested tags.
+const MAX_XML_DEPTH: usize = 64;
+
 /// A content particle: a name, a sequence, a choice, or one of those repeated (`?`, `*`, `+`).
 #[derive(Clone, Debug, PartialEq)]
 enum Cp {
@@ -308,7 +311,12 @@ fn read_tree(xml: &str) -> Result<Node, String> {
     };
     loop {
         match r.read_event().map_err(|e| e.to_string())? {
-            Event::Start(e) => stack.push(node(&e)),
+            Event::Start(e) => {
+                if stack.len() >= MAX_XML_DEPTH {
+                    return Err(format!("XML nesting too deep (maximum depth is {})", MAX_XML_DEPTH));
+                }
+                stack.push(node(&e));
+            }
             Event::Empty(e) => {
                 let n = node(&e);
                 match stack.last_mut() {
@@ -448,5 +456,21 @@ mod tests {
         ] {
             assert_eq!(validate(&dtd, xml).is_empty(), ok, "{xml}");
         }
+    }
+
+    #[test]
+    fn read_tree_rejects_deeply_nested_xml() {
+        // 65 levels deep: the 65th push should be rejected by MAX_XML_DEPTH=64.
+        let deep = "<l0>".repeat(65) + &"</l0>".repeat(65);
+        let dtd = parse("<!ELEMENT l0 ANY>").unwrap();
+        assert!(!validate(&dtd, &deep).is_empty());
+    }
+
+    #[test]
+    fn read_tree_accepts_reasonable_depth() {
+        // 63 levels is under the limit and should validate fine.
+        let shallow = "<l0>".repeat(63) + &"</l0>".repeat(63);
+        let dtd = parse("<!ELEMENT l0 ANY>").unwrap();
+        assert!(validate(&dtd, &shallow).is_empty());
     }
 }
