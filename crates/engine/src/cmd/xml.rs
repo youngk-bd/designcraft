@@ -9,6 +9,14 @@ use crate::{Result, Session};
 
 const COLORS: [[u8; 3]; 6] = [[230, 120, 40], [60, 140, 220], [70, 170, 90], [200, 70, 160], [150, 110, 220], [200, 170, 40]];
 
+/// Maximum nesting depth for XML documents: 64 levels should be more than enough for any
+/// real-world layout XML and guards against stack overflow from deeply nested tags.
+const MAX_XML_DEPTH: usize = 64;
+
+/// Maximum XML input size (10 MB); larger documents are rejected before any parsing to
+/// prevent memory-exhaustion attacks.
+const MAX_XML_INPUT_BYTES: usize = 10 * 1024 * 1024;
+
 fn root_name(d: &Document) -> String {
     if d.xml.root.is_empty() { "Root".into() } else { d.xml.root.clone() }
 }
@@ -119,6 +127,9 @@ struct Element {
 
 fn parse(xml: &str) -> std::result::Result<Vec<Element>, String> {
     use quick_xml::events::Event;
+    if xml.len() > MAX_XML_INPUT_BYTES {
+        return Err(format!("XML input too large ({} bytes; maximum is {})", xml.len(), MAX_XML_INPUT_BYTES));
+    }
     let mut r = quick_xml::Reader::from_str(xml);
     let mut depth = 0usize;
     let mut out: Vec<Element> = Vec::new();
@@ -127,6 +138,9 @@ fn parse(xml: &str) -> std::result::Result<Vec<Element>, String> {
         match r.read_event().map_err(|e| e.to_string())? {
             Event::Start(e) => {
                 depth += 1;
+                if depth > MAX_XML_DEPTH {
+                    return Err(format!("XML nesting too deep (maximum depth is {})", MAX_XML_DEPTH));
+                }
                 let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
                 match depth {
                     2 => out.push(Element { name, text: String::new(), children: vec![] }),
@@ -542,5 +556,29 @@ mod tests {
         let plain = count(&Default::default(), &mut rr);
         let marked = count(&designcraft_render::RenderOptions { tag_markers: true, ..Default::default() }, &mut rr);
         assert!(marked > plain + 10, "{plain} {marked}");
+
+    #[test]
+    fn parse_rejects_deeply_nested_xml() {
+        use super::parse;
+        // 65 levels deep should be rejected by the MAX_XML_DEPTH=64 guard.
+        let deep = "<l0>".repeat(65) + &"</l0>".repeat(65);
+        assert!(parse(&deep).is_err());
+    }
+
+    #[test]
+    fn parse_rejects_oversized_input() {
+        use super::parse;
+        use super::MAX_XML_INPUT_BYTES;
+        let big = " ".repeat(MAX_XML_INPUT_BYTES + 1);
+        // Way over the limit; should be rejected before any parsing.
+        assert!(parse(&big).is_err());
+    }
+
+    #[test]
+    fn parse_accepts_reasonable_depth() {
+        use super::parse;
+        // 63 levels is under the limit and should parse fine.
+        let shallow = "<l0>".repeat(63) + &"</l0>".repeat(63);
+        assert!(parse(&shallow).is_ok());
     }
 }
