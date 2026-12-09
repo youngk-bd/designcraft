@@ -10,11 +10,26 @@ nothing sent after it on that connection runs. That covers text that isn't JSON,
 an object without `method`, invalid UTF-8, and a line longer than 4 MiB. An HTTP request (for example a
 web page's cross-origin `fetch` to `127.0.0.1:<port>`) therefore can't smuggle a command in its body:
 its request line is rejected first. At most 16 connections are served at once; further ones get an error
-line and are closed. Clients that get an error reply should reconnect. The port has no authentication,
-so only enable it while you use it. Transport: `apps/designcraft/src/control_server.rs`.
+line and are closed. Clients that get an error reply should reconnect.
+Transport: `apps/designcraft/src/control_server.rs`.
+
+## Authentication
+
+Every request line must include a `"token"` field with a shared secret. The server generates a random
+256-bit hex token on startup (printed to stderr) or reads it from the `DESIGNCRAFT_CONTROL_TOKEN`
+environment variable for fixed-secret deployments. Requests with a missing or incorrect token receive
+an error reply and the connection is closed.
 
 ```json
-{"id": 1, "method": "engine.execute", "params": {"command": "frame.create", "params": {"rect": [36, 36, 300, 200], "content": "text"}}}
+{"id": 1, "method": "engine.execute", "params": {"command": "file.new"}, "token": "a1b2c3..."}
+```
+
+Clients read the token from `DESIGNCRAFT_CONTROL_TOKEN` or accept it as a configuration parameter.
+The `Remote` backend in `crates/mcp/src/backend.rs` reads `DESIGNCRAFT_CONTROL_TOKEN` and sends it in
+every request.
+
+```json
+{"id": 1, "method": "engine.execute", "params": {"command": "frame.create", "params": {"rect": [36, 36, 300, 200], "content": "text"}}, "token": "a1b2c3..."}
 {"id": 1, "ok": true, "result": {"id": 10, "story": 11}}
 ```
 

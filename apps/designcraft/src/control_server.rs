@@ -2,7 +2,7 @@
 //! This is the transport the MCP server (`designcraft mcp --connect`) wraps.
 //!
 //! The server only ever reads requests: a line that is not a JSON object with a string `method`
-//! (an HTTP request line from a browser's cross-origin `fetch`, a stray `nc`, binary junk) gets
+//! and a valid `token` field (an HTTP request line from a browser's cross-origin `fetch`, a stray `nc`, binary junk) gets
 //! one error reply and the connection is closed, so nothing after it is executed. Lines are
 //! bounded ([`MAX_LINE`]) and so is the number of open connections ([`MAX_CONNECTIONS`]); junk
 //! never reaches the UI thread. See `docs/control-protocol.md`.
@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use designcraft_ui_egui::ControlRequest;
 use serde_json::{Value, json};
+use rand::Rng;
 
 /// Longest accepted request line (bytes, without the newline). Requests are small JSON objects;
 /// anything longer is refused and the connection closed.
@@ -23,21 +24,30 @@ pub const MAX_LINE: usize = 4 * 1024 * 1024;
 /// Connections served at once; further ones get an error line and are closed.
 pub const MAX_CONNECTIONS: usize = 16;
 
-pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
+/// Start the control server, returning the receiver and the generated token.
+/// The token is either read from `DESIGNCRAFT_CONTROL_TOKEN` (fixed-secret deployments) or
+/// randomly generated (256-bit hex).
+pub fn start(port: u16, ctx: egui::Context) -> (Receiver<ControlRequest>, String) {
     let (tx, rx) = channel::<ControlRequest>();
     let listener = match TcpListener::bind(("127.0.0.1", port)) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("designcraft: control server failed to bind 127.0.0.1:{port}: {e}");
-            return rx;
+            return (rx, String::new());
         }
     };
-    eprintln!("designcraft: control server listening on 127.0.0.1:{port}");
-    std::thread::spawn(move || accept_loop(listener, tx, ctx));
-    rx
+    let token = std::env::var("DESIGNCRAFT_CONTROL_TOKEN").unwrap_or_else(|_| {
+        let mut rng = rand::thread_rng();
+        let bytes: [u8; 32] = rng.gen();
+        hex::encode(bytes)
+    });
+    eprintln!("designcraft: control server listening on 127.0.0.1:{port} (token ready)");
+    let t = token.clone();
+    std::thread::spawn(move || accept_loop(listener, tx, ctx, t));
+    (rx, token)
 }
 
-fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context) {
+fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Context, token: String) {
     let open = Arc::new(AtomicUsize::new(0));
     for mut stream in listener.incoming().flatten() {
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
@@ -48,16 +58,17 @@ fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Con
         let tx = tx.clone();
         let ctx = ctx.clone();
         let open = Arc::clone(&open);
+        let token = token.clone();
         std::thread::spawn(move || {
-            serve(stream, &tx, &ctx);
+            serve(stream, &tx, &ctx, &token);
             open.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
 
-fn serve(stream: TcpStream, tx: &Sender<ControlRequest>, ctx: &egui::Context) {
+fn serve(stream: TcpStream, tx: &Sender<ControlRequest>, ctx: &egui::Context, token: &str) {
     let Ok(read) = stream.try_clone() else { return };
-    serve_lines(read, stream, |method, params| {
+    serve_lines(read, stream, token, |method, params| {
         let (req, rrx) = ControlRequest::new(method, params);
         tx.send(req).ok()?;
         ctx.request_repaint();
@@ -77,7 +88,7 @@ enum Line {
     Reject(String),
 }
 
-fn parse_line(bytes: &[u8]) -> Line {
+fn parse_line(bytes: &[u8], token: &str) -> Line {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Line::Reject("not a control request (invalid UTF-8); closing the connection".into());
     };
@@ -95,6 +106,11 @@ fn parse_line(bytes: &[u8]) -> Line {
     let Some(method) = obj.get("method").and_then(Value::as_str) else {
         return Line::Reject("not a control request (missing string `method`); closing the connection".into());
     };
+    // Require a valid token on every request.
+    match obj.get("token").and_then(Value::as_str) {
+        Some(t) if t == token => {}
+        _ => return Line::Reject("missing or invalid control token; closing the connection".into()),
+    }
     Line::Request {
         id: obj.get("id").cloned().unwrap_or(Value::Null),
         method: method.to_string(),
@@ -129,14 +145,19 @@ fn read_bounded_line(reader: &mut impl BufRead, buf: &mut Vec<u8>, max: usize) -
 /// Serve requests from `read`, answering on `out`, until the peer closes, sends something that is
 /// not a request, or `handle` returns `None` (app gone). `handle` gets `(method, params)` and
 /// returns the reply object (the request's `id` is added here).
-fn serve_lines<R: Read, W: Write>(read: R, mut out: W, mut handle: impl FnMut(String, Value) -> Option<Value>) {
+fn serve_lines<R: Read, W: Write>(
+    read: R,
+    mut out: W,
+    token: &str,
+    mut handle: impl FnMut(String, Value) -> Option<Value>,
+) {
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
     loop {
         let reject = match read_bounded_line(&mut reader, &mut buf, MAX_LINE) {
             Ok(false) => return,
             Err(e) => e,
-            Ok(true) => match parse_line(&buf) {
+            Ok(true) => match parse_line(&buf, token) {
                 Line::Blank => continue,
                 Line::Reject(e) => e,
                 Line::Request { id, method, params } => {
@@ -163,7 +184,7 @@ mod tests {
     fn run(input: &[u8]) -> (Vec<Value>, Vec<String>) {
         let mut out = Vec::new();
         let mut calls = Vec::new();
-        serve_lines(input, &mut out, |m, _p| {
+        serve_lines(input, &mut out, "test-token", |m, _p| {
             calls.push(m);
             Some(json!({"ok": true, "result": null}))
         });
@@ -173,7 +194,10 @@ mod tests {
 
     #[test]
     fn requests_are_answered_in_order_with_ids() {
-        let (r, calls) = run(b"{\"id\":1,\"method\":\"a\"}\n\n{\"id\":2,\"method\":\"b\",\"params\":{}}\r\n{\"method\":\"c\"}");
+        let (r, calls) = run(
+            b"{\"id\":1,\"method\":\"a\",\"token\":\"test-token\"}\n\n\
+              {\"id\":2,\"method\":\"b\",\"params\":{},\"token\":\"test-token\"}\r\n\
+              {\"method\":\"c\",\"token\":\"test-token\"}");
         assert_eq!(calls, ["a", "b", "c"]);
         assert_eq!(r.len(), 3);
         assert_eq!(r[0]["id"], 1);
@@ -186,7 +210,7 @@ mod tests {
         // A browser's cross-origin `fetch` POST: the request line is rejected and the
         // connection closed, so the JSON body is never executed.
         let http = b"POST / HTTP/1.1\r\nHost: 127.0.0.1:7979\r\nOrigin: https://attacker.example\r\nContent-Type: text/plain\r\n\r\n\
-            {\"id\":7,\"method\":\"engine.execute\",\"params\":{\"command\":\"file.new\",\"params\":{}}}\n";
+            {\"id\":7,\"method\":\"engine.execute\",\"params\":{\"command\":\"file.new\",\"params\":{}},\"token\":\"test-token\"}\n";
         let (r, calls) = run(http);
         assert!(calls.is_empty(), "nothing may run: {calls:?}");
         assert_eq!(r.len(), 1);
@@ -197,10 +221,10 @@ mod tests {
     #[test]
     fn non_request_json_closes_the_connection() {
         for junk in [
-            &b"[1,2]\n{\"method\":\"a\"}\n"[..],
-            b"{\"id\":1}\n{\"method\":\"a\"}\n",
-            b"{\"method\":5}\n{\"method\":\"a\"}\n",
-            b"\xff\xfe\n{\"method\":\"a\"}\n",
+            &b"[1,2]\n{\"method\":\"a\",\"token\":\"test-token\"}\n"[..],
+            b"{\"id\":1}\n{\"method\":\"a\",\"token\":\"test-token\"}\n",
+            b"{\"method\":5}\n{\"method\":\"a\",\"token\":\"test-token\"}\n",
+            b"\xff\xfe\n{\"method\":\"a\",\"token\":\"test-token\"}\n",
         ] {
             let (r, calls) = run(junk);
             assert!(calls.is_empty(), "{calls:?}");
@@ -211,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_request_before_junk_still_runs() {
-        let (r, calls) = run(b"{\"method\":\"a\"}\nGET / HTTP/1.1\n{\"method\":\"b\"}\n");
+        let (r, calls) = run(b"{\"method\":\"a\",\"token\":\"test-token\"}\nGET / HTTP/1.1\n{\"method\":\"b\",\"token\":\"test-token\"}\n");
         assert_eq!(calls, ["a"]);
         assert_eq!(r.len(), 2);
         assert_eq!(r[1]["ok"], false);
@@ -221,7 +245,7 @@ mod tests {
     fn overlong_line_is_refused() {
         // One byte over the limit, then a valid request: neither runs.
         let mut input = vec![b'x'; MAX_LINE + 1];
-        input.extend_from_slice(b"\n{\"method\":\"a\"}\n");
+        input.extend_from_slice(b"\n{\"method\":\"a\",\"token\":\"test-token\"}\n");
         let (r, calls) = run(&input);
         assert!(calls.is_empty(), "{calls:?}");
         assert_eq!(r.len(), 1);
@@ -247,11 +271,11 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (s, _) = listener.accept().unwrap();
             let read = s.try_clone().unwrap();
-            serve_lines(read, s, |_, _| Some(json!({"ok": true})));
+            serve_lines(read, s, "test-token", |_, _| Some(json!({"ok": true})));
         });
         let mut c = TcpStream::connect(addr).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        c.write_all(b"{\"id\":7,\"method\":\"x\"}\nhello\n{\"method\":\"y\"}\n").unwrap();
+        c.write_all(b"{\"id\":7,\"method\":\"x\",\"token\":\"test-token\"}\nhello\n{\"method\":\"y\",\"token\":\"test-token\"}\n").unwrap();
         let mut text = String::new();
         c.read_to_string(&mut text).unwrap(); // returns at EOF: the server closed the connection
         server.join().unwrap();
@@ -266,7 +290,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, _rx) = channel::<ControlRequest>();
-        std::thread::spawn(move || accept_loop(listener, tx, egui::Context::default()));
+        std::thread::spawn(move || accept_loop(listener, tx, egui::Context::default(), "test-token".into()));
         // Idle connections are accepted in order and held open.
         let held: Vec<TcpStream> = (0..16).map(|_| TcpStream::connect(addr).unwrap()).collect();
         let mut extra = TcpStream::connect(addr).unwrap();
@@ -275,5 +299,32 @@ mod tests {
         BufReader::new(&mut extra).read_line(&mut line).unwrap();
         assert!(line.contains("too many control connections"), "{line}");
         drop(held);
+    }
+
+    #[test]
+    fn missing_token_is_rejected() {
+        let (r, calls) = run(b"{\"method\":\"a\"}\n");
+        assert!(calls.is_empty(), "{calls:?}");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["ok"], false);
+        assert!(r[0]["error"].as_str().unwrap().contains("token"), "{}", r[0]);
+    }
+
+    #[test]
+    fn wrong_token_is_rejected() {
+        let (r, calls) = run(b"{\"method\":\"a\",\"token\":\"wrong\"}\n");
+        assert!(calls.is_empty(), "{calls:?}");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["ok"], false);
+        assert!(r[0]["error"].as_str().unwrap().contains("token"), "{}", r[0]);
+    }
+
+    #[test]
+    fn after_bad_token_second_line_is_not_processed() {
+        // Connection is closed after the first bad-token line; nothing after it runs.
+        let (r, calls) = run(b"{\"method\":\"a\",\"token\":\"bad\"}\n{\"method\":\"b\",\"token\":\"test-token\"}\n");
+        assert!(calls.is_empty(), "nothing may run: {calls:?}");
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0]["ok"], false);
     }
 }

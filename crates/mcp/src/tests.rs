@@ -343,6 +343,15 @@ fn fake_app() -> (String, std::sync::mpsc::Receiver<Value>) {
         for line in BufReader::new(stream).lines() {
             let Ok(line) = line else { break };
             let req: Value = serde_json::from_str(&line).unwrap();
+            // Validate token
+            let token_ok = req.get("token").and_then(Value::as_str) == Some("test-token");
+            if !token_ok {
+                let mut reply = json!({"ok": false, "error": "missing or invalid control token; closing the connection"});
+                reply["id"] = req["id"].clone();
+                writeln!(out, "{reply}").unwrap();
+                tx.send(req.clone()).unwrap();
+                break;
+            }
             let p = &req["params"];
             let reply = match req["method"].as_str().unwrap() {
                 "ui.screenshot" => {
@@ -366,7 +375,7 @@ fn fake_app() -> (String, std::sync::mpsc::Receiver<Value>) {
 #[test]
 fn connect_mode_forwards_to_the_app() {
     let (addr, seen) = fake_app();
-    let remote = Remote::connect(&addr).unwrap();
+    let remote = Remote::connect(&addr, Some("test-token".to_string())).unwrap();
     assert!(remote.has_ui());
     let mut s = Server::new(Box::new(remote));
     let r = call(&mut s, "screenshot", json!({}));
@@ -389,7 +398,7 @@ fn connect_mode_forwards_to_the_app() {
 fn control_addr_accepts_port_or_address() {
     assert_eq!(control_addr("7979"), "127.0.0.1:7979");
     assert_eq!(control_addr("localhost:8000"), "localhost:8000");
-    assert!(Remote::connect("127.0.0.1:1").is_err());
+    assert!(Remote::connect("127.0.0.1:1", Some("test-token".to_string())).is_err());
 }
 
 #[test]

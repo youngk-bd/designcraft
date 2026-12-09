@@ -118,7 +118,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
         Some(c) => {
             let addr = control_addr(&c);
             Box::new(
-                Remote::connect(&addr)
+                Remote::connect(&addr, std::env::var("DESIGNCRAFT_CONTROL_TOKEN").ok())
                     .map_err(|e| format!("cannot connect to the DesignCraft app at {addr}: {e} (start it with `designcraft --control PORT`)"))?,
             )
         }
@@ -297,7 +297,7 @@ fn script(args: &[String]) -> Result<(), String> {
         Some(c) => {
             let addr = control_addr(c);
             Box::new(
-                Remote::connect(&addr)
+                Remote::connect(&addr, std::env::var("DESIGNCRAFT_CONTROL_TOKEN").ok())
                     .map_err(|e| format!("cannot connect to the DesignCraft app at {addr}: {e} (start it with `designcraft --control PORT`)"))?,
             )
         }
@@ -360,7 +360,7 @@ fn app(args: &[String]) -> Result<(), String> {
         }
     }
     let addr = control_addr(&port);
-    let mut r = Remote::connect(&addr)
+    let mut r = Remote::connect(&addr, std::env::var("DESIGNCRAFT_CONTROL_TOKEN").ok())
         .map_err(|e| format!("cannot connect to the DesignCraft app at {addr}: {e} (start it with `designcraft --control {port}`)"))?;
     let json_arg =
         |s: Option<&String>| -> Result<Value, String> { s.map_or(Ok(json!({})), |t| serde_json::from_str(t).map_err(|e| format!("bad JSON: {e}"))) };
