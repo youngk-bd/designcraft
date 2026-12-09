@@ -238,7 +238,7 @@ fn main() -> eframe::Result {
             load_prefs(&mut app);
             app.integrated_titlebar = cfg!(target_os = "macos");
             if let Some(port) = control_port {
-                let rx = control_server::start(port, cc.egui_ctx.clone());
+                let (rx, _token) = control_server::start(port, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
             if sample {
