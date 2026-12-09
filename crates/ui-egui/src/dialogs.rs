@@ -1673,9 +1673,17 @@ pub fn confirm(app: &mut DesignApp) -> Result<Value, String> {
         "findChange" => app.run("find.change", json!({"find": d.s("find"), "change": d.s("change"), "grep": d.b("grep"), "caseSensitive": d.b("caseSensitive"), "wholeWord": d.b("wholeWord"), "scope": d.s("scope")})),
         id if id.starts_with("cmd:") => {
             let cid = &id[4..];
-            let doc = designcraft_engine::find_command(cid).map_or("", |c| c.params);
+            let Some(cmd) = designcraft_engine::find_command(cid) else {
+                return Err(format!("unknown command: {cid}"));
+            };
+            // Only dialog-eligible commands (those with parameters that menus.rs
+            // would open a cmd:* dialog for) are allowed through this path.
+            let fields = command_fields(cmd.params);
+            if fields.is_empty() {
+                return Err(format!("command {cid} is not dialog-eligible"));
+            }
             let mut p = Map::new();
-            for f in command_fields(doc) {
+            for f in &fields {
                 match d.fields.get(&f.key) {
                     Some(Value::String(v)) if !v.trim().is_empty() => {
                         let v = v.trim();
