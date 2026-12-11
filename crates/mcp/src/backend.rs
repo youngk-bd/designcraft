@@ -17,11 +17,20 @@ pub trait Backend {
     fn describe(&self) -> String;
 }
 
+/// Seconds to wait for the challenge-response handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A running DesignCraft app, reached through its loopback control port.
 pub struct Remote {
     addr: String,
-    conn: Option<(BufReader<TcpStream>, TcpStream)>,
+    conn: Option<Connection>,
     next_id: u64,
+}
+
+/// A live TCP connection after the challenge-response handshake.
+struct Connection {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
 }
 
 impl Remote {
@@ -45,8 +54,39 @@ impl Remote {
                     s.set_nodelay(true).ok();
                     // The app answers within 60 s (its own timeout); leave headroom.
                     s.set_read_timeout(Some(Duration::from_secs(90))).ok();
-                    let read = s.try_clone()?;
-                    self.conn = Some((BufReader::new(read), s));
+                    let read = s.try_clone().map_err(|e| {
+                        std::io::Error::new(e.kind(), format!("control channel clone error: {e}"))
+                    })?;
+                    // --- challenge-response handshake ---
+                    // After connecting, the server sends a nonce.  We must echo it back before
+                    // we can issue commands.  This proves we are a proper client that can read.
+                    let mut reader = BufReader::new(read);
+                    s.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).ok();
+                    let mut challenge_line = String::new();
+                    if reader.read_line(&mut challenge_line)? == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "control channel closed before handshake",
+                        ));
+                    }
+                    // Parse the challenge: {"challenge":"<hex>"}
+                    let nonce = serde_json::from_str::<Value>(challenge_line.trim())
+                        .ok()
+                        .and_then(|v| v.get("challenge").and_then(Value::as_str).map(str::to_string))
+                        .ok_or_else(|| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "no challenge received from control server",
+                            )
+                        })?;
+                    // Send the token back using the JSON form for forward compatibility.
+                    let token_line = format!("{{\"token\":\"{nonce}\"}}\n");
+                    s.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).ok();
+                    s.write_all(token_line.as_bytes())?;
+                    s.flush()?;
+                    // Restore the longer read timeout for normal operation.
+                    s.set_read_timeout(Some(Duration::from_secs(90))).ok();
+                    self.conn = Some(Connection { reader, writer: s });
                     return Ok(());
                 }
                 Err(e) => last = e,
@@ -59,14 +99,14 @@ impl Remote {
         if self.conn.is_none() {
             self.reconnect()?;
         }
-        let Some((reader, writer)) = self.conn.as_mut() else {
+        let Some(conn) = self.conn.as_mut() else {
             return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "not connected"));
         };
-        writer.write_all(line.as_bytes())?;
-        writer.write_all(b"\n")?;
-        writer.flush()?;
+        conn.writer.write_all(line.as_bytes())?;
+        conn.writer.write_all(b"\n")?;
+        conn.writer.flush()?;
         let mut reply = String::new();
-        if reader.read_line(&mut reply)? == 0 {
+        if conn.reader.read_line(&mut reply)? == 0 {
             return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "control channel closed"));
         }
         Ok(reply)
