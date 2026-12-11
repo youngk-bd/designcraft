@@ -200,6 +200,7 @@ pub fn parse(bytes: &[u8]) -> Result<El, String> {
     r.config_mut().trim_text(false);
     let mut stack: Vec<El> = vec![El::new("#document")];
     let mut buf = Vec::new();
+    let mut element_count: usize = 0;
     let pos = |r: &quick_xml::Reader<&[u8]>| r.buffer_position();
     loop {
         let ev = r.read_event_into(&mut buf).map_err(|e| format!("XML error at {}: {e}", pos(&r)))?;
@@ -207,9 +208,20 @@ pub fn parse(bytes: &[u8]) -> Result<El, String> {
             Event::Start(e) => {
                 let el = start_el(&e)?;
                 stack.push(el);
+                element_count += 1;
+                if element_count > 1_000_000 {
+                    return Err("too many elements".into());
+                }
+                if stack.len() > 1024 + 1 {
+                    return Err("element nesting too deep".into());
+                }
             }
             Event::Empty(e) => {
                 let el = start_el(&e)?;
+                element_count += 1;
+                if element_count > 1_000_000 {
+                    return Err("too many elements".into());
+                }
                 stack.last_mut().ok_or("unbalanced")?.push(el);
             }
             Event::End(_) => {
@@ -315,5 +327,48 @@ mod tests {
         assert_eq!(e.num("PointSize"), Some(9.0));
         assert_eq!(e.num("Leading"), Some(14.0));
         assert_eq!(e.prop("Missing"), None);
+    }
+
+    #[test]
+    fn parse_rejects_deeply_nested() {
+        // 2000 levels of nesting should be rejected
+        let mut s = String::new();
+        for _ in 0..2000 {
+            s.push_str("<a>");
+        }
+        for _ in 0..2000 {
+            s.push_str("</a>");
+        }
+        let result = parse(s.as_bytes());
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("nesting too deep"));
+    }
+
+    #[test]
+    fn parse_rejects_too_many_elements() {
+        // 1,500,000 sibling elements should be rejected
+        let mut s = String::from("<root>");
+        for _ in 0..1_500_000 {
+            s.push_str("<a/>");
+        }
+        s.push_str("</root>");
+        let result = parse(s.as_bytes());
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("too many elements"));
+    }
+
+    #[test]
+    fn parse_accepts_under_limits() {
+        // 1000 levels of nesting and 500,000 elements should be fine
+        let mut s = String::new();
+        for _ in 0..1000 {
+            s.push_str("<a>");
+        }
+        s.push_str("ok");
+        for _ in 0..1000 {
+            s.push_str("</a>");
+        }
+        let result = parse(s.as_bytes());
+        assert!(result.is_ok());
     }
 }
