@@ -25,7 +25,7 @@ fn positions(d: &Document) -> Vec<Vec<usize>> {
 #[test]
 fn magazine_round_trips_through_idml() {
     let d = crate::sample::magazine();
-    let bytes = designcraft_idml::export_idml(&d);
+    let bytes = designcraft_idml::export_idml(&d).unwrap();
     let back = designcraft_idml::import_idml(&bytes).unwrap();
     assert_eq!(back.page_count(), d.page_count());
     assert_eq!(back.spreads.len(), d.spreads.len());
@@ -87,7 +87,7 @@ fn magazine_round_trips_through_idml() {
         assert_eq!(a.pixels, b.pixels);
     }
     // A second round trip is stable.
-    let again = designcraft_idml::import_idml(&designcraft_idml::export_idml(&back)).unwrap();
+    let again = designcraft_idml::import_idml(&designcraft_idml::export_idml(&back).unwrap()).unwrap();
     assert_eq!(items(&again.spreads).len(), items(&back.spreads).len());
 }
 
@@ -124,7 +124,7 @@ fn gradient_vector_round_trips_through_idml() {
     s.execute("object.gradient", &json!({"from": [120, 180], "to": [280, 120]})).unwrap();
     let d = s.doc().unwrap().doc.clone();
     let v = d.item(ItemId(id)).unwrap().fill.gradient_vector.unwrap();
-    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d)).unwrap();
+    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d).unwrap()).unwrap();
     let it = back.spreads.iter().flat_map(|sp| sp.items.iter()).find(|i| i.fill.gradient_vector.is_some()).expect("a gradient item");
     let w = it.fill.gradient_vector.unwrap();
     for k in 0..4 {
@@ -142,7 +142,7 @@ fn open_type_features_round_trip_through_idml() {
     s.execute("type.openType", &json!({"feature": "frac"})).unwrap();
     s.execute("type.openType", &json!({"figures": "tabularOldstyle", "stylisticSets": [3]})).unwrap();
     let d = s.doc().unwrap().doc.clone();
-    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d)).unwrap();
+    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d).unwrap()).unwrap();
     let st = back.stories.values().find(|st| st.text.starts_with("1/2")).unwrap();
     let f = st.format_after(0).over.otf_features.clone().unwrap_or_default();
     assert!(designcraft_doc::otf::is_on(&f, "frac"), "{f:?}");
@@ -175,7 +175,7 @@ fn underline_options_render_and_round_trip() {
     let x = l.glyphs[2].x as u32;
     let p = img.pixel(x, (l.baseline + 5.5) as u32);
     assert!(p[0] < 80 && p[2] > 150, "cyan underline: {p:?}");
-    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d)).unwrap();
+    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d).unwrap()).unwrap();
     let story = back.stories.values().find(|x| x.text.starts_with("Underlined")).unwrap();
     let f = story.format_after(0);
     assert_eq!(f.over.underline_weight, Some(Some(3.0)));
@@ -208,7 +208,7 @@ fn newer_features_round_trip_through_idml() {
     let line = s.execute("line.create", &json!({"a": [100, 500], "b": [400, 500]})).unwrap()["id"].as_u64().unwrap();
     s.execute("type.onPath", &json!({"id": line, "text": "On the line", "start": 12, "flip": true, "align": "center"})).unwrap();
     let d = s.doc().unwrap().doc.clone();
-    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d)).unwrap();
+    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d).unwrap()).unwrap();
     let intro = back.styles.para("Intro").unwrap();
     let ns = intro.para.nested_styles.clone().unwrap();
     assert_eq!(ns[0].style, "Lead");
@@ -245,7 +245,7 @@ fn named_lists_round_trip_through_idml() {
     s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 3})).unwrap();
     s.execute("type.para", &json!({"attrs": {"listType": "numbers", "listName": "Steps", "startAt": 5}})).unwrap();
     let d = s.doc().unwrap().doc.clone();
-    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d)).unwrap();
+    let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d).unwrap()).unwrap();
     assert_eq!(back.settings.lists, vec![designcraft_doc::NumberedList { name: "Steps".into(), continue_across_stories: false }]);
     let st = back.stories.values().find(|st| st.text.starts_with("One")).unwrap();
     assert_eq!(st.paras[0].para.list_name.as_deref(), Some("Steps"));

@@ -177,7 +177,7 @@ mod tests {
         assert!(cs.frames[0].lines[0].glyphs.iter().any(|g| g.byte >= eu && !g.visible));
         let html = s.execute("file.exportHtml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
         assert!(html.contains("$10") && !html.contains("€9"), "hidden text isn't exported");
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap()).unwrap();
         assert_eq!(back.conditions, s.doc().unwrap().doc.conditions, "IDML Condition");
         let bs = back.stories.values().find(|st| st.text.contains("€9")).unwrap();
         assert!(bs.chars.iter().any(|r| r.format.over.conditions.as_deref() == Some(&["EU".to_string()][..])), "AppliedConditions");

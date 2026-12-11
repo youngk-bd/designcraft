@@ -95,7 +95,7 @@ mod tests {
         assert!(!dark(100), "the gap");
         let pdf = s.execute("file.exportPdf", &json!({})).unwrap();
         assert!(pdf["warnings"].as_array().is_none_or(|w| w.iter().all(|x| !x.as_str().unwrap_or("").contains("striped"))));
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d).unwrap()).unwrap();
         assert_eq!(back.stroke_styles.len(), 1, "IDML StripedStrokeStyle");
         let it = back.spreads[0].items.iter().find(|i| i.stroke.weight == 20.0).unwrap();
         assert_eq!(it.stroke.kind, designcraft_doc::StrokeType::Style { name: "Rails".into() });

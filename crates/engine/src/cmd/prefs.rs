@@ -182,7 +182,7 @@ mod advanced_type_idml_tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         s.execute("document.preferences", &json!({"advancedType": {"subscriptPosition": 12.5}})).unwrap();
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap()).unwrap();
         assert_eq!(back.settings.advanced_type.subscript_position, 12.5);
         assert_eq!(back.settings.advanced_type.superscript_size, 58.3);
     }
@@ -263,7 +263,7 @@ mod blend_space_tests {
         s.execute("file.new", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.settings.blend_space, designcraft_doc::BlendSpace::Cmyk);
         s.execute("edit.transparencyBlendSpace", &json!({"space": "rgb"})).unwrap();
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap()).unwrap();
         assert_eq!(back.settings.blend_space, designcraft_doc::BlendSpace::Rgb);
         assert!(s.execute("edit.transparencyBlendSpace", &json!({"space": "lab"})).is_err());
     }
@@ -298,7 +298,7 @@ mod glyph_fallback_tests {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
         s.execute("document.preferences", &json!({"glyphFallback": true})).unwrap();
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap()).unwrap();
         assert!(!back.settings.glyph_fallback, "as InDesign draws them");
     }
 }
