@@ -340,6 +340,19 @@ fn fake_app() -> (String, std::sync::mpsc::Receiver<Value>) {
     std::thread::spawn(move || {
         let Ok((stream, _)) = listener.accept() else { return };
         let mut out = stream.try_clone().unwrap();
+        // Challenge-response handshake: send a nonce, read the token back.
+        let nonce = "deadbeefcafef00d";
+        let _ = writeln!(out, "{{\"challenge\":\"{nonce}\"}}");
+        let _ = out.flush();
+        let mut token_line = String::new();
+        let mut reader = BufReader::new(&mut out);
+        if reader.read_line(&mut token_line).is_err() { return; }
+        let v: Value = match serde_json::from_str(token_line.trim()) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        if v.get("token").and_then(Value::as_str) != Some(nonce) { return; }
+        // Handshake done; process requests.
         for line in BufReader::new(stream).lines() {
             let Ok(line) = line else { break };
             let req: Value = serde_json::from_str(&line).unwrap();
@@ -362,7 +375,6 @@ fn fake_app() -> (String, std::sync::mpsc::Receiver<Value>) {
     });
     (addr, rx)
 }
-
 #[test]
 fn connect_mode_forwards_to_the_app() {
     let (addr, seen) = fake_app();

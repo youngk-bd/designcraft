@@ -16,12 +16,49 @@ use std::time::Duration;
 
 use designcraft_ui_egui::ControlRequest;
 use serde_json::{Value, json};
+use hex;
 
 /// Longest accepted request line (bytes, without the newline). Requests are small JSON objects;
 /// anything longer is refused and the connection closed.
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
 /// Connections served at once; further ones get an error line and are closed.
 pub const MAX_CONNECTIONS: usize = 16;
+/// Seconds a client has to complete the challenge handshake before the connection is closed.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Generate a hex-encoded random nonce — one per connection — for the challenge-response
+/// handshake.  Each client must read this nonce and echo it back before any commands are
+/// accepted.  Uses `/dev/urandom` on Unix; falls back to a mix of pid+time on other platforms.
+fn random_nonce() -> String {
+    let mut bytes = [0u8; 32];
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            // If /dev/urandom read fails (should not happen), fall back to pid+time.
+            if f.read_exact(&mut bytes).is_err() {
+                fallback_bytes(&mut bytes);
+            }
+        } else {
+            fallback_bytes(&mut bytes);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_bytes(&mut bytes);
+    }
+    hex::encode(bytes)
+}
+
+/// Fill `bytes` with a deterministic-but-per-process-unique mixing of pid and time.
+/// This is NOT cryptographically strong, but sufficient for a per-connection loopback
+/// nonce where the threat is a blind command injector on the same machine.
+fn fallback_bytes(bytes: &mut [u8]) {
+    let mix = (std::process::id() as u64)
+        .wrapping_mul(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = ((mix.wrapping_add(i as u64)) >> (8 * (i % 8))) as u8;
+    }
+}
 
 pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
     let (tx, rx) = channel::<ControlRequest>();
@@ -56,8 +93,41 @@ fn accept_loop(listener: TcpListener, tx: Sender<ControlRequest>, ctx: egui::Con
 }
 
 fn serve(stream: TcpStream, tx: &Sender<ControlRequest>, ctx: &egui::Context) {
+    // --- challenge-response handshake ---
+    // Generate a random nonce and send it to the client.  The client must echo it back
+    // before any command is accepted.  This proves the client can read our responses
+    // (a full-duplex TCP participant) and is not just blindly injecting bytes.
     let Ok(read) = stream.try_clone() else { return };
-    serve_lines(read, stream, |method, params| {
+    let mut write = match stream.try_clone() {
+        Ok(w) => w,
+        Err(_) => return,
+    };
+    let nonce = random_nonce();
+    {
+        let challenge = format!("{\"challenge\":\"{nonce}\"}\n");
+        let _ = write.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+        let _ = write.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
+        if write.write_all(challenge.as_bytes()).is_err() {
+            return;
+        }
+        let _ = write.flush();
+        let mut reply = String::new();
+        let mut reader = BufReader::new(&mut write);
+        if reader.read_line(&mut reply).map_or(true, |n| n == 0) {
+            return;
+        }
+        // Accept either: just the hex token, or {"token":"<hex>"} (JSON form preferred).
+        let trimmed = reply.trim();
+        let ok = trimmed == nonce.as_str()
+            || serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .and_then(|v| v.get("token").and_then(Value::as_str).map(|t| t == nonce.as_str()))
+                .unwrap_or(false);
+        if !ok {
+            return;
+        }
+    }
+    serve_lines(read, write, |method, params| {
         let (req, rrx) = ControlRequest::new(method, params);
         tx.send(req).ok()?;
         ctx.request_repaint();
