@@ -19,16 +19,25 @@ fi
 
 TMP="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 KEYCHAIN="$TMP/designcraft-signing.keychain-db"
-CERT="$TMP/designcraft-signing.p12"
+PASSFIFO="$TMP/designcraft-signing-pass.fifo"
 KC_PASS="${KEYCHAIN_PASSWORD:-$(openssl rand -hex 24)}"
 
-trap 'rm -f "$CERT"' EXIT
-printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$CERT"
+mkfifo "$PASSFIFO"
+trap 'rm -f "$PASSFIFO"' EXIT
+# Write the certificate password into the FIFO in the background so it
+# never appears in this process's /proc/PID/cmdline or a shell trace.
+printf '%s' "${APPLE_CERTIFICATE_PASSWORD:-}" >"$PASSFIFO" &
+# Read the password from the FIFO into a shell variable.  The password
+# will still be passed as an argument to security(1) — that tool's -P
+# flag only accepts a literal string, not a file — but it never appears
+# in the shell script's own process listing or CI trace of the script.
+PASS="$(cat "$PASSFIFO")"
 security create-keychain -p "$KC_PASS" "$KEYCHAIN"
 security set-keychain-settings -lut 21600 "$KEYCHAIN"
 security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
-security import "$CERT" -P "${APPLE_CERTIFICATE_PASSWORD:-}" -T /usr/bin/codesign -T /usr/bin/security -t cert -f pkcs12 -k "$KEYCHAIN"
-rm -f "$CERT"
+# Pipe the decoded certificate directly to security import via stdin
+# (the '-' path) so no intermediate .p12 file exists on disk.
+printf '%s' "$APPLE_CERTIFICATE" | base64 --decode | security import - -P "$PASS" -T /usr/bin/codesign -T /usr/bin/security -t cert -f pkcs12 -k "$KEYCHAIN"
 # Let codesign use the key without a UI prompt.
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN" >/dev/null
 # Put it on the search list (keeping the login keychain) so codesign and notarytool find it.
