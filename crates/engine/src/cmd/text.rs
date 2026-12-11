@@ -1219,7 +1219,7 @@ mod nested_line_style_tests {
             "the whole first line"
         );
         assert_eq!(size_of(1), 12.0, "the next lines");
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap()).unwrap();
         let st = back.stories.values().find(|st| st.text.starts_with("The opening")).unwrap();
         let nl = st.paras[0].para.nested_line_styles.clone().unwrap_or_default();
         assert_eq!((nl.len(), nl.first().map(|n| n.lines)), (1, Some(1)), "IDML AllNestedLineStyles");
@@ -1252,7 +1252,7 @@ mod border_tests {
         let top = decos.iter().filter(|d| d.tint >= 0.5).map(|d| d.rect).fold(f64::MAX, |a, r| a.min(r.y0));
         let first_line = &cs.frames[0].lines[0];
         assert!((top - (first_line.baseline - first_line.ascent - 4.0 - 2.0)).abs() < 1e-6, "offset 4 + weight 2 above the text");
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap()).unwrap();
         let p = &back.stories.values().find(|st| st.text.starts_with("word")).unwrap().paras[0].para;
         assert_eq!(
             (p.border_on, p.border_weights, p.shading_offsets),
@@ -1372,7 +1372,7 @@ mod language_tests {
         let r = s.execute("frame.create", &json!({"rect": [72, 72, 300, 200], "content": "text", "text": "直"})).unwrap();
         s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 3})).unwrap();
         s.execute("type.char", &json!({"attrs": {"language": "Simplified Chinese"}})).unwrap();
-        let idml = designcraft_idml::export_idml(&s.doc().unwrap().doc);
+        let idml = designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap();
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(idml.clone())).unwrap();
         let stories: String = (0..z.len())
             .map(|i| {

@@ -2169,7 +2169,7 @@ mod attributes_tests {
         let it = s.doc().unwrap().doc.item(ItemId(a)).unwrap().clone();
         assert!(it.fill.overprint && it.stroke.gap_overprint && it.nonprinting && !it.stroke.overprint);
         // IDML keeps them.
-        let bytes = designcraft_idml::export_idml(&s.doc().unwrap().doc);
+        let bytes = designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap();
         let back = designcraft_idml::import_idml(&bytes).unwrap();
         let it = back.spreads.iter().flat_map(|sp| sp.items.iter()).find(|i| i.fill.overprint).expect("overprint fill survives");
         assert!(it.stroke.gap_overprint);
@@ -2295,7 +2295,7 @@ mod fitting_tests {
         let c = content(&s);
         assert!((c.width() - 400.0).abs() < 1e-6, "fills the wider frame: {c:?}");
         // IDML keeps the options.
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&s.doc().unwrap().doc).unwrap()).unwrap();
         let g = back.spreads.iter().flat_map(|sp| sp.items.iter()).find_map(|i| i.graphic().cloned()).unwrap();
         assert_eq!(g.auto_fit, designcraft_doc::Fitting::FillProportionally);
     }

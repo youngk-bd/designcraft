@@ -169,7 +169,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         drawn.iter().map(|f| format!("  {} {}{}\n", f.family, f.style, copy_font(f, &fonts_dir, &mut copied, &mut taken, &mut files))).collect();
     if p.get("idml").and_then(Value::as_bool).unwrap_or(true) {
         let path = dir.join(format!("{title}.idml"));
-        std::fs::write(&path, designcraft_idml::export_idml(&packed)).map_err(|e| EngineError::Other(format!("{}: {e}", path.display())))?;
+        std::fs::write(&path, designcraft_idml::export_idml(&packed).map_err(|e| EngineError::Other(e.to_string()))?).map_err(|e| EngineError::Other(format!("{}: {e}", path.display())))?;
         files.push(path);
     }
     if p.get("pdf").and_then(Value::as_bool).unwrap_or(false) {

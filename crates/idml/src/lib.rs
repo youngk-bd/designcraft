@@ -47,7 +47,7 @@ mod xml;
 #[cfg(test)]
 mod tests;
 
-pub use export::{ExportOptions, export_idml, export_idml_with};
+pub use export::{ExportLimits, ExportOptions, export_idml, export_idml_with};
 pub use import::{import_idml, import_idml_with};
 
 /// The IDML package mimetype (content of the first, stored `mimetype` entry).
@@ -63,9 +63,14 @@ pub enum IdmlError {
     Part { part: String, msg: String },
     #[error("invalid IDML document: {0}")]
     Invalid(String),
+    #[error("export limit exceeded: {0}")]
+    LimitExceeded(String),
+    #[error("IDML internal error: {0}")]
+    Internal(String),
 }
 
-pub type Result<T> = std::result::Result<T, IdmlError>;
+/// Result type for IDML operations.
+pub type IdmlResult<T> = std::result::Result<T, IdmlError>;
 
 /// Does `bytes` look like an IDML package (a ZIP whose first, stored entry is the IDML `mimetype`)?
 pub fn is_idml(bytes: &[u8]) -> bool {

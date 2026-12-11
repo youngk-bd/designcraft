@@ -18,10 +18,10 @@ use designcraft_geom::{Affine, Anchor, PathData, Point, Rect, SubPath};
 
 use crate::names::{self, CHAR_BUILTINS, OBJECT_BUILTINS, PARA_BUILTINS, unescape_id};
 use crate::xml::{El, Node, parse};
-use crate::{IdmlError, MIMETYPE, Result, base64_decode, sniff_image};
+use crate::{IdmlError, IdmlResult, MIMETYPE, base64_decode, sniff_image};
 
 /// Import an IDML package. Linked images are read from disk when available (not on wasm).
-pub fn import_idml(bytes: &[u8]) -> Result<Document> {
+pub fn import_idml(bytes: &[u8]) -> IdmlResult<Document> {
     import_idml_with(bytes, &default_reader)
 }
 
@@ -38,7 +38,7 @@ fn default_reader(path: &str) -> Option<Vec<u8>> {
 }
 
 /// Import with a custom reader for linked files (`path` → bytes).
-pub fn import_idml_with(bytes: &[u8], read_link: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Document> {
+pub fn import_idml_with(bytes: &[u8], read_link: &dyn Fn(&str) -> Option<Vec<u8>>) -> IdmlResult<Document> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| IdmlError::NotIdml(e.to_string()))?;
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
     for i in 0..zip.len() {
@@ -221,7 +221,7 @@ impl<'r> Importer<'r> {
         self.next_id
     }
 
-    fn run(&mut self, _root: &El, top: &[El]) -> Result<()> {
+    fn run(&mut self, _root: &El, top: &[El]) -> IdmlResult<()> {
         // Preferences first (page size, facing pages).
         for e in top {
             match e.local() {
@@ -2204,7 +2204,7 @@ impl<'r> Importer<'r> {
         self.spreads.iter().chain(self.parents.iter()).find_map(|s| find(&s.items, id))
     }
 
-    fn finish(mut self, root: &El) -> Result<Document> {
+    fn finish(mut self, root: &El) -> IdmlResult<Document> {
         let title = root.get("Name").map(|n| n.trim_end_matches(".indd").to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Untitled".into());
         if self.spreads.is_empty() {
             return Err(IdmlError::Invalid("document has no spreads".into()));

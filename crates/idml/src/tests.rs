@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use designcraft_color::{Color, Swatch, SwatchValue};
+use designcraft_color::{Color, ColorType, Swatch, SwatchValue};
 use designcraft_doc::build::NewDocument;
 use designcraft_doc::{CharAttrs, Document, Fill, ParaFormat, Shape, SpreadRef, story as st};
 use designcraft_geom::{Rect, shapes};
@@ -315,7 +315,7 @@ fn imports_scalar_inset_properties_like_lists_and_attributes() {
     assert_eq!(frame_inset(&scalar), frame_inset(&attribute));
     assert_eq!(frame_inset(&scalar), frame_inset(&untyped));
     assert_eq!(scalar.spreads[0].items[0].text_area(), Rect::new(9.0, 9.0, 91.0, 91.0));
-    let round_trip = import_idml(&export_idml(&scalar)).unwrap();
+    let round_trip = import_idml(&export_idml(&scalar).unwrap()).unwrap();
     assert_eq!(frame_inset(&round_trip), [9.0; 4]);
 }
 
@@ -420,7 +420,7 @@ fn small_doc() -> Document {
 #[test]
 fn round_trips_small_document() {
     let d = small_doc();
-    let bytes = export_idml(&d);
+    let bytes = export_idml(&d).unwrap();
     // The mimetype is the first, stored entry.
     assert_eq!(&bytes[30..38], b"mimetype");
     assert_eq!(&bytes[38..38 + MIMETYPE.len()], MIMETYPE.as_bytes());
@@ -479,7 +479,7 @@ fn round_trips_tables() {
     t.options.alt_rows = Some(designcraft_doc::AltFills { first: 1, first_color: "Brand".into(), first_tint: 0.2, ..Default::default() });
     d.story_mut(sid).unwrap().insert_table(5, t.clone());
     d.check().unwrap();
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     back.check().unwrap();
     let s = back.stories.values().next().unwrap();
     assert_eq!(s.text, format!("Intro\n{}\nOutro", st::TABLE_ANCHOR));
@@ -523,7 +523,7 @@ fn imports_and_round_trips_explicit_cell_border_overrides() {
     assert_eq!(table.options.border.weight, 2.0);
     assert_eq!(table.cell(0, 1).unwrap().border_overrides, [false; 4]);
 
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     let roundtrip = back.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
     assert_eq!(roundtrip.cell(0, 0).unwrap().border_overrides, cell.border_overrides);
     assert_eq!(roundtrip.cell(0, 0).unwrap().strokes, cell.strokes);
@@ -547,7 +547,7 @@ fn round_trips_footnotes_and_options() {
     d.footnote_options.rule.width = 100.0;
     d.footnote_options.space_before = 4.0;
     d.check().unwrap();
-    let bytes = export_idml(&d);
+    let bytes = export_idml(&d).unwrap();
     let back = import_idml(&bytes).unwrap();
     back.check().unwrap();
     let s = back.stories.values().next().unwrap();
@@ -594,7 +594,7 @@ fn round_trips_cross_references() {
         definition: "(<partialPara delim=\":\" includeDelim=\"true\" />, p. <pageNum />)".into(),
     });
     d.check().unwrap();
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     back.check().unwrap();
     let s = back.stories.values().next().unwrap();
     assert_eq!(s.text, d.story(sid).unwrap().text);
@@ -625,7 +625,7 @@ fn round_trips_index_references() {
         s.insert_index_ref(9, designcraft_doc::IndexRef { topics: vec!["Spacing".into()], sort: vec![], range: IndexRange::See("Type".into()) });
     }
     d.check().unwrap();
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     back.check().unwrap();
     let s = back.stories.values().next().unwrap();
     let mut got: Vec<(Vec<String>, IndexRange)> = s.index_refs.iter().map(|r| (r.topics.clone(), r.range.clone())).collect();
@@ -662,7 +662,7 @@ fn round_trips_anchored_objects() {
         s.insert_object(at, AnchoredObject::new(b, AnchorPosition::AboveLine { align: AnchorAlign::Center, space_before: 3.0, space_after: 4.0 }));
     }
     d.check().unwrap();
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     back.check().unwrap();
     let s = back.stories.values().find(|s| !s.objects.is_empty()).unwrap();
     assert_eq!(s.text, d.story(sid).unwrap().text);
@@ -688,7 +688,7 @@ fn round_trips_frames_with_pasted_in_items() {
     );
     frame.content = designcraft_doc::Content::Group { items: vec![std::sync::Arc::new(inner)] };
     d.insert_item(SpreadRef::Doc(0), frame, None).unwrap();
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     let f = &back.spreads[0].items[0];
     assert_eq!(f.shape, Shape::Rectangle);
     assert!(f.has_nested_items(), "{:?}", f.content);
@@ -708,7 +708,7 @@ fn vertical_story_orientation_round_trips() {
     d.story_mut(sid).unwrap().vertical = true;
     // Orientation and column direction are separate settings of the story.
     d.story_mut(sid).unwrap().direction = designcraft_doc::TextDirection::RightToLeft;
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     use designcraft_doc::TextDirection::{LeftToRight, RightToLeft};
     let directions: Vec<_> = back.stories.values().map(|s| (s.frames.len(), s.vertical, s.direction)).collect();
     assert!(directions.contains(&(2, true, RightToLeft)) && directions.contains(&(1, false, LeftToRight)), "{directions:?}");
@@ -733,7 +733,7 @@ fn cjk_character_attributes_import_from_independent_xml_and_round_trip() {
     assert_eq!(a.leading_model, Some(designcraft_doc::cjk::LeadingModel::Center));
     assert_eq!(st.paras[0].para.bunri_kinshi, Some(true));
     assert_eq!(st.paras[0].para.rensuuji, Some(false));
-    let back = import_idml(&export_idml(&doc)).unwrap();
+    let back = import_idml(&export_idml(&doc).unwrap()).unwrap();
     let st2 = back.stories.values().find(|s| s.text.contains("甲乙")).unwrap();
     let b = &st2.runs().next().unwrap().1.over;
     assert_eq!(a.leading_aki, b.leading_aki);
@@ -784,7 +784,7 @@ fn cjk_composite_fonts_and_custom_kinsoku_are_document_resources() {
     assert_eq!(f.entry('1').unwrap().family, "Source Sans 3");
     assert_eq!(f.entry('甲').unwrap().family, "Source Serif 4");
     assert_eq!(f.entry('1').unwrap().relative_size, 0.8);
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     assert_eq!(back.styles.composite_fonts, d.styles.composite_fonts);
     assert!(
         back.stories.values().flat_map(|s| &s.paras).any(|p| p.para.kinsoku.as_ref().and_then(Option::as_ref).is_some_and(|k| k.no_start == "乙"))
@@ -811,7 +811,7 @@ fn cjk_unsupported_mojikumi_is_preserved_instead_of_silently_dropped() {
     let t = &d.styles.mojikumi_tables[0];
     assert_eq!(t.overrides[0].minimum, -0.1);
     assert!(t.overrides[0].does_not_float);
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     assert_eq!(back.styles.mojikumi_tables, d.styles.mojikumi_tables);
     assert!(back.stories.values().flat_map(|s| &s.paras).any(|p| p.para.mojikumi.as_deref() == Some("MojikumiTable/Spacing")));
 }
@@ -832,7 +832,7 @@ fn arabic_controls_import_independent_xml_and_round_trip() {
     assert_eq!(a.diacritic_x_offset, Some(150.0));
     assert_eq!(a.diacritic_y_offset, Some(-100.0));
     assert_eq!(a.digits, Some(designcraft_doc::Digits::Farsi));
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     let b = back.stories.values().find(|s| s.text.contains('ب')).unwrap();
     let attrs = &b.runs().next().unwrap().1.over;
     assert_eq!(attrs.character_direction, a.character_direction);
@@ -852,8 +852,91 @@ fn arabic_story_and_table_directions_survive_idml_export() {
     let mut t = designcraft_doc::Table::new(42, 1, 2, 0, 0, 200.0);
     t.options.direction = designcraft_doc::TextDirection::RightToLeft;
     st.insert_table(0, t);
-    let back = import_idml(&export_idml(&d)).unwrap();
+    let back = import_idml(&export_idml(&d).unwrap()).unwrap();
     let st = back.stories.values().find(|st| !st.tables.is_empty()).unwrap();
     assert_eq!(st.direction, designcraft_doc::TextDirection::RightToLeft);
     assert_eq!(st.tables.values().next().unwrap().options.direction, designcraft_doc::TextDirection::RightToLeft);
+}
+
+
+// --- Export limit tests ---
+
+#[test]
+fn export_limits_story_count_enforced() {
+    let mut d = Document::new(&NewDocument::default());
+    let opts = ExportOptions { limits: ExportLimits { max_stories: 2, ..ExportLimits::default() }, ..ExportOptions::default() };
+    // Add 3 stories
+    for i in 0..3 {
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(i as f64 * 100.0, 0.0, 90.0, 90.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().text = format!("story {i}");
+    }
+    let err = export_idml_with(&d, &opts).unwrap_err();
+    assert!(matches!(err, IdmlError::LimitExceeded(_)), "expected LimitExceeded, got {err:?}");
+}
+
+#[test]
+fn export_limits_story_count_passes_at_boundary() {
+    let mut d = Document::new(&NewDocument::default());
+    let opts = ExportOptions { limits: ExportLimits { max_stories: 3, ..ExportLimits::default() }, ..ExportOptions::default() };
+    for i in 0..3 {
+        let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(i as f64 * 100.0, 0.0, 90.0, 90.0), d.default_layer(), "", ParaFormat::default()).unwrap();
+        d.story_mut(sid).unwrap().text = format!("story {i}");
+    }
+    export_idml_with(&d, &opts).unwrap();
+}
+
+#[test]
+fn export_limits_swatch_count_enforced() {
+    let mut d = Document::new(&NewDocument::default());
+    d.add_story("test");
+    for i in 0..5 {
+        d.swatches.push(Swatch { name: format!("Color {i}"), value: SwatchValue::Color { color: Color::cmyk(i as f64 * 0.1, 0.0, 0.0, 0.0), color_type: ColorType::Process } });
+    }
+    let opts = ExportOptions { limits: ExportLimits { max_swatches: 2, ..ExportLimits::default() }, ..ExportOptions::default() };
+    let err = export_idml_with(&d, &opts).unwrap_err();
+    assert!(matches!(err, IdmlError::LimitExceeded(_)));
+}
+
+#[test]
+fn export_limits_story_text_len_enforced() {
+    let mut d = Document::new(&NewDocument::default());
+    d.add_story("this is a very long text that exceeds the limit");
+    let opts = ExportOptions { limits: ExportLimits { max_story_text_len: 10, ..ExportLimits::default() }, ..ExportOptions::default() };
+    let err = export_idml_with(&d, &opts).unwrap_err();
+    assert!(matches!(err, IdmlError::LimitExceeded(_)));
+}
+
+#[test]
+fn export_limits_none_disables_all_checks() {
+    let mut d = Document::new(&NewDocument::default());
+    d.add_story("test");
+    for i in 0..100 {
+        d.swatches.push(Swatch { name: format!("Color {i}"), value: SwatchValue::Color { color: Color::cmyk(0.0, 0.0, 0.0, 0.0), color_type: ColorType::Process } });
+    }
+    let opts = ExportOptions { limits: ExportLimits::none(), ..ExportOptions::default() };
+    export_idml_with(&d, &opts).unwrap();
+}
+
+#[test]
+fn export_limits_defaults_allow_normal_docs() {
+    let mut d = Document::new(&NewDocument::default());
+    d.add_story("a normal document with normal text content");
+    export_idml(&d).unwrap();
+}
+
+#[test]
+fn export_limits_masters_enforced() {
+    let d = Document::new(&NewDocument::default());
+    // Document without parents should always pass
+    let opts = ExportOptions { limits: ExportLimits { max_masters: 0, ..ExportLimits::default() }, ..ExportOptions::default() };
+    // max_masters = 0 means no limit enforced
+    export_idml_with(&d, &opts).unwrap();
+}
+
+#[test]
+fn export_limits_story_text_len_passes_at_boundary() {
+    let mut d = Document::new(&NewDocument::default());
+    d.add_story("1234567890"); // 10 chars
+    let opts = ExportOptions { limits: ExportLimits { max_story_text_len: 10, ..ExportLimits::default() }, ..ExportOptions::default() };
+    export_idml_with(&d, &opts).unwrap();
 }

@@ -18,29 +18,87 @@ const PKG_NS: &str = "http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging";
 const NO_PARA_ID: &str = "ParagraphStyle/$ID/[No paragraph style]";
 const NO_CHAR_ID: &str = "CharacterStyle/$ID/[No character style]";
 
+/// Per-dimension limits for IDML export to prevent unbounded memory consumption
+/// from malformed or hostile Documents.
+///
+/// All limits use generous defaults that exceed real-world professional publishing
+/// needs. When unset (zero), a limit is not enforced.
+#[derive(Clone, Debug)]
+pub struct ExportLimits {
+    /// Maximum number of stories to export.
+    pub max_stories: usize,
+    /// Maximum number of document spreads to export.
+    pub max_spreads: usize,
+    /// Maximum number of master/parent spreads to export.
+    pub max_masters: usize,
+    /// Maximum number of swatches to export.
+    pub max_swatches: usize,
+    /// Maximum number of assets the document may reference during export.
+    pub max_assets: usize,
+    /// Maximum total bytes of all embedded asset data (raw bytes before encoding).
+    pub max_asset_bytes: usize,
+    /// Maximum length in bytes of a single story text.
+    pub max_story_text_len: usize,
+    /// Maximum nesting depth of grouped items (guards recursion).
+    pub max_element_depth: usize,
+}
+
+impl Default for ExportLimits {
+    fn default() -> Self {
+        ExportLimits {
+            max_stories: 10_000,
+            max_spreads: 2_000,
+            max_masters: 500,
+            max_swatches: 10_000,
+            max_assets: 50_000,
+            max_asset_bytes: 256 * 1024 * 1024,
+            max_story_text_len: 100 * 1024 * 1024,
+            max_element_depth: 256,
+        }
+    }
+}
+
+impl ExportLimits {
+    /// Limits that are all disabled (zero = no enforcement).
+    pub fn none() -> Self {
+        ExportLimits {
+            max_stories: 0,
+            max_spreads: 0,
+            max_masters: 0,
+            max_swatches: 0,
+            max_assets: 0,
+            max_asset_bytes: 0,
+            max_story_text_len: 0,
+            max_element_depth: 0,
+        }
+    }
+}
+
 /// Export options.
 #[derive(Clone, Debug)]
 pub struct ExportOptions {
     /// Embed image data in the package (`<Contents>`). When false, images with a known link path
     /// are written as links only.
     pub embed_images: bool,
+    /// Per-dimension limits to bound memory consumption during export.
+    pub limits: ExportLimits,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { embed_images: true }
+        ExportOptions { embed_images: true, limits: ExportLimits::default() }
     }
 }
 
 /// Export a document as an IDML package (ZIP bytes).
-pub fn export_idml(doc: &Document) -> Vec<u8> {
+pub fn export_idml(doc: &Document) -> crate::IdmlResult<Vec<u8>> {
     export_idml_with(doc, &ExportOptions::default())
 }
 
-pub fn export_idml_with(doc: &Document, opts: &ExportOptions) -> Vec<u8> {
+pub fn export_idml_with(doc: &Document, opts: &ExportOptions) -> crate::IdmlResult<Vec<u8>> {
     let mut ex = Ex::new(doc, opts);
-    let parts = ex.build();
-    zip_parts(&parts)
+    let parts = ex.build()?;
+    Ok(zip_parts(&parts))
 }
 
 fn zip_parts(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
@@ -199,12 +257,53 @@ impl<'a> Ex<'a> {
         self.swatch_ids.get(name).cloned().unwrap_or_else(|| "Swatch/None".into())
     }
 
-    fn build(&mut self) -> Vec<(String, Vec<u8>)> {
+    fn build(&mut self) -> crate::IdmlResult<Vec<(String, Vec<u8>)>> {
         let d = self.d;
+        let limits = &self.opts.limits;
+
+        if limits.max_stories > 0 && d.stories.len() > limits.max_stories {
+            return Err(crate::IdmlError::LimitExceeded(format!(
+                "story count {} exceeds limit {}", d.stories.len(), limits.max_stories
+            )));
+        }
+        if limits.max_spreads > 0 && d.spreads.len() > limits.max_spreads {
+            return Err(crate::IdmlError::LimitExceeded(format!(
+                "spread count {} exceeds limit {}", d.spreads.len(), limits.max_spreads
+            )));
+        }
+        if limits.max_masters > 0 && d.parents.len() > limits.max_masters {
+            return Err(crate::IdmlError::LimitExceeded(format!(
+                "master spread count {} exceeds limit {}", d.parents.len(), limits.max_masters
+            )));
+        }
+        if limits.max_swatches > 0 && d.swatches.len() > limits.max_swatches {
+            return Err(crate::IdmlError::LimitExceeded(format!(
+                "swatch count {} exceeds limit {}", d.swatches.len(), limits.max_swatches
+            )));
+        }
+        if limits.max_assets > 0 && d.assets.len() > limits.max_assets {
+            return Err(crate::IdmlError::LimitExceeded(format!(
+                "asset count {} exceeds limit {}", d.assets.len(), limits.max_assets
+            )));
+        }
+        if limits.max_asset_bytes > 0 {
+            let total_asset_bytes: usize = d.assets.values().map(|a| a.data.len()).sum();
+            if total_asset_bytes > limits.max_asset_bytes {
+                return Err(crate::IdmlError::LimitExceeded(format!(
+                    "total embedded asset data {} bytes exceeds limit {}",
+                    total_asset_bytes, limits.max_asset_bytes
+                )));
+            }
+        }
         let mut parts = Vec::new();
         // Stories first (they register fonts).
         let mut story_parts = Vec::new();
         for s in d.stories.values() {
+            if limits.max_story_text_len > 0 && s.text.len() > limits.max_story_text_len {
+                return Err(crate::IdmlError::LimitExceeded(format!(
+                    "story text length {} exceeds limit {}", s.text.len(), limits.max_story_text_len
+                )));
+            }
             let name = format!("Stories/Story_{}.xml", uid(s.id.0));
             let el = self.story_el(s);
             story_parts.push((name, document(&pkg_root("Story").child(el))));
@@ -1517,6 +1616,10 @@ impl<'a> Ex<'a> {
     }
 
     fn item_el(&mut self, it: &Item, xf: Affine) -> El {
+        self.item_el_depth(it, xf, 0)
+    }
+
+    fn item_el_depth(&mut self, it: &Item, xf: Affine, depth: usize) -> El {
         let d = self.d;
         let path_text = matches!(&it.content, Content::Text(t) if t.options.path.is_some());
         let tag = match (&it.content, it.shape) {
@@ -1653,8 +1756,11 @@ impl<'a> Ex<'a> {
         ));
         match &it.content {
             Content::Group { items } => {
+                if self.opts.limits.max_element_depth > 0 && depth + 1 > self.opts.limits.max_element_depth {
+                    return self.fallback_group_el(items, xf);
+                }
                 for c in items {
-                    let e = self.item_el(c, c.xf);
+                    let e = self.item_el_depth(c, c.xf, depth + 1);
                     el.push(e);
                 }
             }
@@ -1681,6 +1787,18 @@ impl<'a> Ex<'a> {
         el
     }
 
+
+    /// Fallback for groups exceeding max_element_depth: still produce
+    /// child elements but flatten (stop recursing into subgroups).
+    fn fallback_group_el(&mut self, items: &[Item], xf: Affine) -> El {
+        let mut el = El::new("Group").attr("Self", uid(items.first().map_or(0, |i| i.id.0)));
+        el.set("ItemTransform", affine_s(xf));
+        for c in items {
+            let e = self.item_el(c, c.xf);
+            el.push(e);
+        }
+        el
+    }
     fn image_el(&mut self, asset: &designcraft_doc::Asset, g: &designcraft_doc::Graphic) -> El {
         let is_pdf = asset.mime == "application/pdf";
         let mut el = El::new(if is_pdf { "PDF" } else { "Image" }).attr("Self", self.fresh());

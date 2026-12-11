@@ -310,7 +310,7 @@ mod custom_tests {
         let margin_x = d.spreads[0].pages[0].margin_rect().x0;
         assert!((o.origin.x + o.size.0 - (margin_x - 6.0)).abs() < 1e-6, "right edge 6 pt left of the margin: {:?}", o.origin);
         assert!((o.origin.y - ft.lines[0].baseline).abs() < 1e-6);
-        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d)).unwrap();
+        let back = designcraft_idml::import_idml(&designcraft_idml::export_idml(&d).unwrap()).unwrap();
         let obj = back.stories.values().flat_map(|st| st.objects.iter()).next().unwrap();
         assert!(
             matches!(obj.position, designcraft_doc::AnchorPosition::Custom { x_offset, object_point: 2, .. } if x_offset == -6.0),
