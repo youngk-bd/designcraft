@@ -55,11 +55,22 @@ pub fn show(app: &mut DesignApp, ctx: &egui::Context) {
                         // Minimal diff: common prefix and suffix.
                         let old = &story.text;
                         let pre = old.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
-                        let pre = (0..=pre).rev().find(|&i| old.is_char_boundary(i) && text.is_char_boundary(i)).unwrap_or(0);
+                        let pre = pre.min(old.is_char_boundary(pre).then_some(pre).unwrap_or_else(|| (0..pre).rev().find(|&i| old.is_char_boundary(i)).unwrap_or(0)));
+                        let pre = pre.min(text.is_char_boundary(pre).then_some(pre).unwrap_or_else(|| (0..pre).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0)));
                         let max_suf = old.len().min(text.len()) - pre;
                         let suf = old.bytes().rev().zip(text.bytes().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
-                        let suf =
-                            (0..=suf).rev().find(|&k| old.is_char_boundary(old.len() - k) && text.is_char_boundary(text.len() - k)).unwrap_or(0);
+                        let suf = suf.min(
+                            old.is_char_boundary(old.len().saturating_sub(suf)).then_some(suf)
+                                .unwrap_or_else(|| {
+                                    (0..suf).rev().find(|&k| old.is_char_boundary(old.len().saturating_sub(k))).unwrap_or(0)
+                                }),
+                        );
+                        let suf = suf.min(
+                            text.is_char_boundary(text.len().saturating_sub(suf)).then_some(suf)
+                                .unwrap_or_else(|| {
+                                    (0..suf).rev().find(|&k| text.is_char_boundary(text.len().saturating_sub(k))).unwrap_or(0)
+                                }),
+                        );
                         edit = Some((pre, old.len() - suf, text[pre..text.len() - suf].to_string()));
                     }
                 });
