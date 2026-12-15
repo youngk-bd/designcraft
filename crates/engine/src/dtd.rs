@@ -98,11 +98,14 @@ fn tokens(s: &str) -> Vec<String> {
 }
 
 /// Parse a content particle from `t[*i..]`.
-fn particle(t: &[String], i: &mut usize) -> Result<Cp, String> {
+fn particle(t: &[String], i: &mut usize, depth: usize) -> Result<Cp, String> {
+    if depth == 0 {
+        return Err("content model too deeply nested".into());
+    }
     let base = match t.get(*i).map(String::as_str) {
         Some("(") => {
             *i += 1;
-            let mut items = vec![particle(t, i)?];
+            let mut items = vec![particle(t, i, depth - 1)?];
             let mut sep = None;
             loop {
                 match t.get(*i).map(String::as_str) {
@@ -116,7 +119,7 @@ fn particle(t: &[String], i: &mut usize) -> Result<Cp, String> {
                         }
                         sep = Some(if s == "," { "," } else { "|" });
                         *i += 1;
-                        items.push(particle(t, i)?);
+                        items.push(particle(t, i, depth - 1)?);
                     }
                     other => return Err(format!("unexpected `{}` in a content model", other.unwrap_or("end"))),
                 }
@@ -151,7 +154,7 @@ fn parse_model(s: &str) -> Result<Model, String> {
     }
     let t = tokens(s);
     let mut i = 0;
-    let cp = particle(&t, &mut i)?;
+    let cp = particle(&t, &mut i, 256)?;
     if i != t.len() {
         return Err(format!("unexpected `{}` after the content model", t[i]));
     }
@@ -448,5 +451,19 @@ mod tests {
         ] {
             assert_eq!(validate(&dtd, xml).is_empty(), ok, "{xml}");
         }
+    }
+
+    #[test]
+    fn deeply_nested_content_model_is_rejected() {
+        // 300 levels of nesting — should return an error rather than stack-overflow.
+        let nested = format!("<!ELEMENT x {}x{})>", "(".repeat(300), ")".repeat(300));
+        assert!(parse(&nested).is_err());
+    }
+
+    #[test]
+    fn moderate_nesting_is_accepted() {
+        // 5 levels — well within the depth limit.
+        let dtd = parse("<!ELEMENT r (a, (b, (c, (d, (e))))><!ELEMENT a EMPTY><!ELEMENT b EMPTY><!ELEMENT c EMPTY><!ELEMENT d EMPTY><!ELEMENT e EMPTY>").unwrap();
+        assert!(validate(&dtd, "<r><a/><b/><c/><d/><e/></r>").is_empty());
     }
 }
